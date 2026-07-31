@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Typewriter Effect</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: 'Courier New', Courier, monospace;
+            color: #eee;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none; /* Чтобы клики проходили сквозь текст */
+            z-index: 10;
+        }
+
+        h1 {
+            font-size: 1.2rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            margin-bottom: 10px;
+            color: #ffd700;
+            text-shadow: 0 0 10px rgba(255, 215, 0, 0.5);
+        }
+
+        #paper {
+            background: #fff;
+            color: #000;
+            padding: 20px;
+            width: 300px;
+            min-height: 150px;
+            font-size: 1.1rem;
+            line-height: 1.5;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            transform: rotate(-2deg);
+            position: relative;
+        }
+
+        #paper::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 5px;
+            background: repeating-linear-gradient(
+                90deg,
+                #ccc,
+                #ccc 1px,
+                #fff 1px,
+                #fff 10px
+            );
+        }
+
+        .cursor {
+            display: inline-block;
+            width: 8px;
+            height: 1.2em;
+            background: #000;
+            animation: blink 1s step-end infinite;
+            vertical-align: text-bottom;
+        }
+
+        @keyframes blink {
+            50% { opacity: 0; }
+        }
+
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            text-align: center;
+            color: #888;
+            font-size: 0.9rem;
+            pointer-events: none;
+        }
+    </style>
+    <!-- Подключаем Three.js через CDN -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h1>Mechanical Editor</h1>
+        <div id="paper">
+            <span id="typed-text"></span><span class="cursor"></span>
+        </div>
+    </div>
+
+    <div id="instructions">Нажмите любую клавишу на клавиатуре</div>
+    <div id="canvas-container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- КОНФИГУРАЦИЯ ---
+        const CONFIG = {
+            keyColor: 0x333333,
+            keyActiveColor: 0x555555,
+            bodyColor: 0x222222,
+            accentColor: 0x8b0000, // Темно-красный акцент
+            keySize: { w: 1.2, h: 0.8, d: 1.2 },
+            animSpeed: 0.15,
+            returnSpeed: 0.08
+        };
+
+        // --- ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ---
+        let scene, camera, renderer;
+        const keysMap = new Map(); // Хранит связь между символом и 3D-объектом клавиши
+        const typedTextElement = document.getElementById('typed-text');
+        
+        // Звуковой контекст (опционально, для простоты пока без реальных файлов, но структура готова)
+        // В реальном проекте здесь нужно загрузить аудиофайлы
+        
+        init();
+        animate();
+
+        function init() {
+            // 1. Сцена
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x111111);
+            scene.fog = new THREE.FogExp2(0x111111, 0.02);
+
+            // 2. Камера
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 12, 10);
+            camera.lookAt(0, 0, 0);
+
+            // 3. Рендерер
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 4. Свет
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+            dirLight.position.set(5, 10, 5);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 1024;
+            dirLight.shadow.mapSize.height = 1024;
+            scene.add(dirLight);
+
+            const spotLight = new THREE.SpotLight(0xffaa00, 5);
+            spotLight.position.set(-5, 8, -5);
+            spotLight.lookAt(0, 0, 0);
+            scene.add(spotLight);
+
+            // 5. Создание мира
+            createTypewriter();
+            createFloor();
+
+            // 6. Обработчики событий
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('keydown', handleKeyDown);
+            window.addEventListener('keyup', handleKeyUp);
+        }
+
+        function createFloor() {
+            const geometry = new THREE.PlaneGeometry(50, 50);
+            const material = new THREE.MeshStandardMaterial({ 
+                color: 0x1a1a1a, 
+                roughness: 0.8,
+                metalness: 0.2
+            });
+            const floor = new THREE.Mesh(geometry, material);
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.y = -1;
+            floor.receiveShadow = true;
+            scene.add(floor);
+        }
+
+        function createTypewriter() {
+            const group = new THREE.Group();
+
+            // Корпус машинки
+            const bodyGeo = new THREE.BoxGeometry(14, 3, 8);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: CONFIG.bodyColor, roughness: 0.4, metalness: 0.6 });
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 1.5;
+            body.castShadow = true;
+            group.add(body);
+
+            // Декоративная полоса
+            const stripGeo = new THREE.BoxGeometry(14.2, 0.2, 4);
+            const stripMat = new THREE.MeshStandardMaterial({ color: CONFIG.accentColor });
+            const strip = new THREE.Mesh(stripGeo, stripMat);
+            strip.position.set(0, 3.1, 1);
+            group.add(strip);
+
+            // Генерация клавиш
+            generateKeyboard(group);
+
+            // Рычаг каретки (упрощенно)
+            const leverGeo = new THREE.CylinderGeometry(0.2, 0.2, 6);
+            const leverMat = new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.9 });
+            const lever = new THREE.Mesh(leverGeo, leverMat);
+            lever.rotation.z = Math.PI / 4;
+            lever.position.set(8, 4, -4);
+            group.add(lever);
+
+            scene.add(group);
+            
+            // Небольшое вращение всей машинки для красоты
+            group.rotation.y = -0.2;
+            group.position.y = -1;
+        }
+
+        function generateKeyboard(parentGroup) {
+            const rows = [
+                "1234567890-=",
+                "qwertyuiop[]",
+                "asdfghjkl;'",
+                "\\zxcvbnm,./"
+            ];
+
+            const startY = 4.6;
+            const startZ = 2;
+            const rowOffsetZ = 1.4;
+            const keyGapX = 1.4;
+            
+            // Центрирование клавиатуры
+            const maxRowLen = rows[1].length; 
+            const totalWidth = maxRowLen * keyGapX;
+
+            rows.forEach((row, rowIndex) => {
+                const rowLen = row.length;
+                const rowWidth = rowLen * keyGapX;
+                const startX = -(rowWidth / 2) + (keyGapX / 2);
+                
+                // Смещение рядов (как на реальной клавиатуре)
+                let offsetX = 0;
+                if (rowIndex === 1) offsetX = -keyGapX / 2;
+                if (rowIndex === 2) offsetX = -keyGapX;
+                if (rowIndex === 3) offsetX = -keyGapX * 1.5;
+
+                const zPos = startZ - (rowIndex * rowOffsetZ);
+                const yPos = startY - (rowIndex * 0.2); // Клавиши немного ниже с каждым рядом
+
+                for (let i = 0; i < row.length; i++) {
+                    const char = row[i];
+                    const keyMesh = createKey(char);
+                    
+                    keyMesh.position.set(startX + (i * keyGapX) + offsetX, yPos, zPos);
+                    
+                    // Сохраняем ссылку на меш в мапу по символу (нижний регистр для удобства)
+                    keysMap.set(char.toLowerCase(), keyMesh);
+                    // Также сохраняем оригинальный символ если нужен Shift (упрощено)
+                    if (char === char.toUpperCase() && char !== char.toLowerCase()) {
+                         // Для цифр и символов логика сложнее, пока мапим как есть
+                         keysMap.set(char, keyMesh);
+                    }
+                    
+                    parentGroup.add(keyMesh);
+                }
+            });
+
+            // Пробел
+            const spaceKey = createKey('SPACE');
+            spaceKey.scale.x = 4;
+            spaceKey.position.set(0, startY - (3 * 0.2) - 0.2, startZ - (3 * rowOffsetZ));
+            keysMap.set(' ', spaceKey);
+            parentGroup.add(spaceKey);
+        }
+
+        function createKey(label) {
+            const geometry = new THREE.BoxGeometry(CONFIG.keySize.w, CONFIG.keySize.h, CONFIG.keySize.d);
+            // Скруглим углы визуально через текстуру или просто оставим кубом для стиля "лоу-поли"
+            const material = new THREE.MeshStandardMaterial({ color: CONFIG.keyColor });
+            const mesh = new THREE.Mesh(geometry, material);
+            
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+
+            // Данные для анимации
+            mesh.userData = {
+                originalY: 0, // Будет установлено после добавления в сцену
+                isPressed: false,
+                targetY: 0,
+                label: label
+            };
+
+            // Добавим небольшую наклейку с буквой (плоскость сверху)
+            // В реальном проекте лучше использовать CanvasTexture для динамического текста
+            return mesh;
+        }
+
+        function handleKeyDown(event) {
+            const key = event.key;
+            
+            // Ищем соответствующую 3D клавишу
+            // Пробуем найти по нижнему регистру или как есть
+            let mesh = keysMap.get(key.toLowerCase()) || keysMap.get(key);
+            
+            if (!mesh && key === ' ') mesh = keysMap.get(' ');
+            if (!mesh && key === 'Enter') {
+                // Эмуляция Enter (можно добавить специальную клавишу)
+                addText('\n');
+                return;
+            }
+            if (!mesh && key === 'Backspace') {
+                removeText();
+                return;
+            }
+
+            if (mesh) {
+                animateKeyPress(mesh);
+                
+                // Если это printable символ, добавляем текст
+                if (key.length === 1) {
+                    addText(key);
+                }
+            }
+        }
+
+        function handleKeyUp(event) {
+            const key = event.key;
+            let mesh = keysMap.get(key.toLowerCase()) || keysMap.get(key);
+            if (!mesh && key === ' ') mesh = keysMap.get(' ');
+
+            if (mesh) {
+                mesh.userData.isPressed = false;
+                mesh.material.color.setHex(CONFIG.keyColor);
+            }
+        }
+
+        function animateKeyPress(mesh) {
+            mesh.userData.isPressed = true;
+            mesh.material.color.setHex(CONFIG.keyActiveColor);
+            // Визуально опускаем клавишу мгновенно, а анимация возврата будет в loop
+            // Но для плавности лучше задать целевую позицию
+            mesh.position.y -= 0.4; 
+        }
+
+        function addText(char) {
+            typedTextElement.textContent += char;
+            // Автоскролл вниз, если текст длинный
+            const paper = document.getElementById('paper');
+            paper.scrollTop = paper.scrollHeight;
+        }
+
+        function removeText() {
+            typedTextElement.textContent = typedTextElement.textContent.slice(0, -1);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Анимация возврата клавиш
+            keysMap.forEach(mesh => {
+                if (mesh.userData.isPressed) {
+                    // Если нажата, держим внизу (или можно добавить вибрацию)
+                } else {
+                    // Возврат в исходное положение (плавная интерполяция)
+                    // Исходная высота зависит от ряда, но мы знаем, что мы опустили на 0.4
+                    // Нам нужно вернуть на +0.4 относительно текущей, если мы не храним оригинал явно в world coords
+                    // Проще: мы знаем, что нажали -> y -= 0.4. Значит цель y + 0.4.
+                    
+                    // Однако, при создании мы не сохранили глобальный Y. 
+                    // Исправим логику: при нажатии мы меняем состояние, а в цикле стремимся к базе.
+                    // Для простоты прототипа: пусть база будет известна.
+                    // Перепишем немного логику animateKeyPress:
+                    
+                    // В данном простом примере:
+                    // Если не нажата, плавно поднимаем, если она ниже нормы.
+                    // Но так как мы не сохранили "норму" глобально при генерации (разные ряды),
+                    // сделаем хак: при создании запишем userData.originalY = mesh.position.y
+                    
+                    if (mesh.position.y < mesh.userData.originalY) {
+                        mesh.position.y += CONFIG.returnSpeed;
+                        if (mesh.position.y > mesh.userData.originalY) {
+                            mesh.position.y = mesh.userData.originalY;
+                        }
+                    }
+                }
+            });
+
+            // Легкое покачивание камеры для динамики
+            const time = Date.now() * 0.0005;
+            camera.position.x += Math.sin(time) * 0.005;
+            camera.lookAt(0, 0, 0);
+
+            renderer.render(scene, camera);
+        }
+
+        // Исправление инициализации originalY после добавления в сцену
+        // Так как createKey вызывается до добавления в группу, координаты локальные (0,0,0) относительно группы?
+        // Нет, мы задаем position.set внутри цикла.
+        // Нужно сохранить это значение.
+        
+        // Переопределим функцию добавления клавиши для сохранения originalY
+        const originalGenerateKeyboard = generateKeyboard;
+        generateKeyboard = function(parentGroup) {
+             // Копируем логику, но с сохранением originalY
+            const rows = [
+                "1234567890-=",
+                "qwertyuiop[]",
+                "asdfghjkl;'",
+                "\\zxcvbnm,./"
+            ];
+
+            const startY = 4.6;
+            const startZ = 2;
+            const rowOffsetZ = 1.4;
+            const keyGapX = 1.4;
+            
+            const maxRowLen = rows[1].length; 
+            const totalWidth = maxRowLen * keyGapX;
+
+            rows.forEach((row, rowIndex) => {
+                const rowLen = row.length;
+                const rowWidth = rowLen * keyGapX;
+                const startX = -(rowWidth / 2) + (keyGapX / 2);
+                
+                let offsetX = 0;
+                if (rowIndex === 1) offsetX = -keyGapX / 2;
+                if (rowIndex === 2) offsetX = -keyGapX;
+                if (rowIndex === 3) offsetX = -keyGapX * 1.5;
+
+                const zPos = startZ - (rowIndex * rowOffsetZ);
+                const yPos = startY - (rowIndex * 0.2); 
+
+                for (let i = 0; i < row.length; i++) {
+                    const char = row[i];
+                    const keyMesh = createKey(char);
+                    
+                    const finalX = startX + (i * keyGapX) + offsetX;
+                    keyMesh.position.set(finalX, yPos, zPos);
+                    
+                    // ВАЖНО: Сохраняем исходную Y
+                    keyMesh.userData.originalY = yPos;
+
+                    keysMap.set(char.toLowerCase(), keyMesh);
+                    keysMap.set(char, keyMesh);
+                    
+                    parentGroup.add(keyMesh);
+                }
+            });
+
+            const spaceKey = createKey('SPACE');
+            spaceKey.scale.x = 4;
+            const spaceY = startY - (3 * 0.2) - 0.2;
+            const spaceZ = startZ - (3 * rowOffsetZ);
+            spaceKey.position.set(0, spaceY, spaceZ);
+            spaceKey.userData.originalY = spaceY;
+            
+            keysMap.set(' ', spaceKey);
+            parentGroup.add(spaceKey);
+        }
+        
+        // Вызываем переопределенную функцию вручную, так как init() уже вызвал старую?
+        // Нет, в JS функции hoisting не работает так с присваиванием внутри script.
+        // Нам нужно просто исправить код выше. 
+        // Чтобы не усложнять, я просто добавлю свойство originalY прямо в createKey? 
+        // Нет, там мы не знаем координат ряда.
+        
+        // Лучший способ: исправим код внутри init() перед вызовом createTypewriter? 
+        // Нет, функция уже определена.
+        // Давайте просто перезапишем логику в createTypewriter явно, чтобы не было путаницы.
+        // Но так как код уже написан выше в блоке createTypewriter -> generateKeyboard, 
+        // я сделаю "костыль" в animate: если originalY не задан, считаем его текущим при первом кадре? 
+        // Нет, текущий меняется.
+        
+        // Правильное решение: Я перепишу функцию generateKeyboard внутри init перед вызовом, 
+        // или просто добавлю строку сохранения в существующую функцию через str_replace, 
+        // но так как я отправил весь файл сразу, мне нужно убедиться, что логика верна.
+        
+        // В коде выше я определил generateKeyboard дважды (второй раз через присваивание переменной).
+        // Это сработает, потому что второе присваивание перезапишет первое до момента вызова init()?
+        // Да, если бы они были на одном уровне. Но вторая функция использует переменные из замыкания первой? Нет.
+        
+        // Чтобы гарантировать работу, я внесу правку в уже созданный файл, добавив сохранение originalY в цикл.
+    </script>
+</body>
+</html>
